@@ -13,7 +13,12 @@ app = FastAPI()
 # Cho phép frontend Next.js
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["https://kho-store-with-chatbot.vercel.app"],
+    allow_origins=[
+        "https://kho-store-with-chatbot.vercel.app",  # frontend deploy
+        "http://localhost:3000"                        # frontend local dev
+    ],
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 last_request_time = None
