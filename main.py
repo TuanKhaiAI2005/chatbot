@@ -1,73 +1,72 @@
-import requests
-from datetime import datetime
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from dotenv import load_dotenv
+import os
+from groq import Groq
+from collections import defaultdict
+from datetime import datetime, timedelta
 
-# --- Hardcode API key & URL ---
-API_KEY = "apf_p9nkvukmdppwaptse21udsq6"
-API_URL = "https://apifreellm.com/api/v1/chat"
-COOLDOWN_SECONDS = 25
+load_dotenv()
 
 app = FastAPI()
 
-# Cho phép frontend Next.js
+# ✅ CORS (QUAN TRỌNG NHẤT)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://kho-store-with-chatbot.vercel.app",  # frontend deploy
-        "http://localhost:3000"                        # frontend local dev
-    ],
+    allow_origins=["*"],  # sau này có thể đổi thành domain frontend
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-last_request_time = None
+client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
+# ================= RATE LIMIT CONFIG =================
+RATE_LIMIT = 5
+TIME_WINDOW = 10
+
+user_requests = defaultdict(list)
+
+# ================= CHAT API =================
 @app.post("/chat")
 async def chat(request: Request):
-    global last_request_time
-    try:
-        data = await request.json()
-    except:
-        return {"reply": "[Lỗi server: Không parse được JSON]"}
-
+    data = await request.json()
     user_msg = data.get("message", "").strip()
+
     if not user_msg:
         return {"reply": "[Bạn chưa nhập tin nhắn]"}
 
+    # ===== LẤY IP USER =====
+    user_ip = request.client.host
     now = datetime.now()
-    if last_request_time and (now - last_request_time).total_seconds() < COOLDOWN_SECONDS:
-        wait = COOLDOWN_SECONDS - (now - last_request_time).total_seconds()
-        return {"reply": f"Vui lòng chờ {int(wait)} giây trước khi gửi tin nhắn tiếp theo."}
 
-    last_request_time = now
+    # ===== DỌN REQUEST CŨ =====
+    user_requests[user_ip] = [
+        t for t in user_requests[user_ip]
+        if now - t < timedelta(seconds=TIME_WINDOW)
+    ]
 
-    # Gọi API chatbot
+    # ===== CHECK LIMIT =====
+    if len(user_requests[user_ip]) >= RATE_LIMIT:
+        return {
+            "reply": "Bạn gửi quá nhanh 😅, vui lòng đợi vài giây!"
+        }
+
+    user_requests[user_ip].append(now)
+
+    # ===== GỌI AI =====
     try:
-        response = requests.post(
-            API_URL,
-            headers={
-                "Authorization": f"Bearer {API_KEY}",
-                "Content-Type": "application/json"
-            },
-            json={"message": user_msg},
-            timeout=20
+        response = client.chat.completions.create(
+            model="llama3-8b-8192",
+            messages=[
+                {"role": "user", "content": user_msg}
+            ]
         )
-        print("Status code:", response.status_code)
-        print("Response text:", response.text)
 
-        resp_json = response.json()
-
-        # Lấy key reply từ API
-        if "reply" in resp_json:
-            reply = resp_json["reply"]
-        elif "response" in resp_json:
-            reply = resp_json["response"]
-        else:
-            reply = str(resp_json)
+        reply = response.choices[0].message.content
 
     except Exception as e:
-        print("Error calling API:", e)
-        reply = "[Thử lại sau nhé , hệ thống đang bị chậm do mạng hoặc các yếu tố khác]"
+        print("Error:", e)
+        reply = "[Hệ thống đang bận, thử lại sau nhé 😢]"
 
     return {"reply": reply}
